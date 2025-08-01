@@ -6,6 +6,7 @@ import os
 import json
 import random
 import asyncio # For async operations with Firestore
+import requests # Added for making actual HTTP requests if needed later
 
 # --- Configuration ---
 # IMPORTANT: Configure your CPA Grip accounts with all necessary details.
@@ -66,30 +67,38 @@ else:
     }]
 
 
-# Firebase Admin SDK Configuration
-# You need to download your service account key file (JSON) from Firebase Console.
-# Project settings -> Service accounts -> Generate new private key
-# Store this file securely and provide its path here or as an environment variable.
-# Example: export GOOGLE_APPLICATION_CREDENTIALS="/path/to/your/serviceAccountKey.json"
-FIREBASE_SERVICE_ACCOUNT_KEY = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS")
-
 # --- Initialize Flask App ---
 app = Flask(__name__)
 
-# --- Initialize Firebase Admin SDK ---
-db = None # Initialize db as None
-try:
-    if FIREBASE_SERVICE_ACCOUNT_KEY:
-        cred = credentials.Certificate(FIREBASE_SERVICE_ACCOUNT_KEY)
-    else:
-        raise ValueError("Firebase service account key path not provided. Set GOOGLE_APPLICATION_CREDENTIALS env var.")
+# --- Firebase Initialization ---
+# Load Firebase credentials from environment variable
+# The value of FIREBASE_SERVICE_ACCOUNT_KEY should be the entire JSON content
+# of your Firebase service account key file, as a single string.
+firebase_service_account_key_json = os.environ.get('FIREBASE_SERVICE_ACCOUNT_KEY')
 
-    initialize_app(cred)
-    db = firestore.client()
-    print("Firebase Admin SDK initialized successfully.")
-except Exception as e:
-    print(f"Error initializing Firebase Admin SDK: {e}")
-    # If Firebase fails to initialize, db remains None, and endpoints will return 500.
+db = None # Initialize db as None, will be set if Firebase initializes successfully
+
+if firebase_service_account_key_json:
+    try:
+        # Parse the JSON string into a Python dictionary
+        cred_dict = json.loads(firebase_service_account_key_json)
+        cred = credentials.Certificate(cred_dict)
+        initialize_app(cred)
+        db = firestore.client()
+        print("Firebase initialized successfully from environment variable.")
+    except json.JSONDecodeError as e:
+        print(f"Error decoding FIREBASE_SERVICE_ACCOUNT_KEY JSON: {e}. Please ensure it's valid JSON.")
+        # In a production app, you might want to raise an error or exit if Firebase is mandatory
+    except Exception as e:
+        print(f"Error initializing Firebase Admin SDK: {e}")
+        # In a production app, you might want to raise an error or exit if Firebase is mandatory
+else:
+    print("Warning: FIREBASE_SERVICE_ACCOUNT_KEY environment variable not set. Firebase not initialized.")
+    # In a production app, you might want to raise an error or exit if Firebase is mandatory
+
+# Firestore collection reference for dashboard data
+DASHBOARD_COLLECTION = "dashboard" # This is a conceptual collection name.
+                                  # The actual path will be artifacts/{app_id}/users/{user_id}/dashboard_data
 
 # --- Helper Data for Simulation ---
 OFFER_TYPES = ['Credit Card Submit', 'Pin Submit', 'Mobile Install', 'Email Submit', 'Survey', 'Download']
@@ -165,7 +174,7 @@ def get_offers():
                                If not provided, returns offers from the first configured account.
     """
     if not db:
-        return jsonify({"error": "Firestore not initialized."}), 500
+        return jsonify({"error": "Firestore not initialized. Check server logs for details."}), 500
 
     requested_account_id = request.args.get('account_id')
 
@@ -201,7 +210,7 @@ async def get_conversions():
                                If not provided, processes conversions for ALL configured accounts.
     """
     if not db:
-        return jsonify({"error": "Firestore not initialized."}), 500
+        return jsonify({"error": "Firestore not initialized. Check server logs for details."}), 500
 
     user_id = request.args.get('userId')
     app_id = request.args.get('appId')
@@ -227,6 +236,7 @@ async def get_conversions():
         return jsonify({"message": "No CPA Grip accounts configured to process."}), 200
 
     try:
+        # Construct the Firestore document reference using the provided app_id and user_id
         dashboard_doc_ref = db.collection(f'artifacts/{app_id}/users/{user_id}/dashboard_data').document('dashboard_data')
 
         # Fetch current dashboard data
@@ -259,7 +269,7 @@ async def get_conversions():
                     "totalRevenue": 0,
                     "totalLeads": 0,
                     "totalConversions": 0,
-                    "offers": [], # Live stream events for this account
+                    "offers": [], # Live stream events for this account (named 'offers' in frontend)
                     "leads": [],  # Lead data for this account
                     "platforms": {} # Platform data for this account
                 }
@@ -368,4 +378,3 @@ if __name__ == '__main__':
     # For local development, run with: python main.py
     # For production, use a WSGI server like Gunicorn: gunicorn -w 4 -b 0.0.0.0:8000 main:app
     app.run(debug=True, host='0.0.0.0', port=5000)
-
